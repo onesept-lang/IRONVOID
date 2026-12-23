@@ -16,7 +16,10 @@ public:
         addAndMakeVisible(outputLevel);
         addAndMakeVisible(status);
         addAndMakeVisible(meters);
-        for (auto* b : { &loadAmp, &loadCab, &ampBypass, &cabBypass }) addAndMakeVisible(*b);
+        addAndMakeVisible(loadAmp);
+        addAndMakeVisible(loadCab);
+        addAndMakeVisible(ampBypass);
+        addAndMakeVisible(cabBypass);
         loadAmp.setButtonText("Load AMP (.nam)");
         loadCab.setButtonText("Load CAB (.wav)");
         ampBypass.setButtonText("AMP bypass");
