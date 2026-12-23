@@ -1,0 +1,31 @@
+name: Build IRONVOID Windows EXE
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows-x64:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure CMake
+        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+      - name: Build Release
+        run: cmake --build build --config Release --parallel 4
+      - name: Package IRONVOID.exe
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem build -Recurse -Filter IRONVOID.exe | Where-Object { $_.FullName -match 'Release' } | Select-Object -First 1
+          if (-not $exe) { throw 'IRONVOID.exe was not produced' }
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item $exe.FullName dist/IRONVOID.exe
+          Write-Host "Produced: $($exe.FullName)"
+      - name: Upload executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: IRONVOID-v0.1.0-Windows-x64
+          path: dist/IRONVOID.exe
+          if-no-files-found: error
