@@ -21,7 +21,7 @@ public:
         addAndMakeVisible(ampBypass);
         addAndMakeVisible(cabBypass);
         loadAmp.setButtonText("Load AMP (.nam)");
-        loadCab.setButtonText("Load CAB (.wav)");
+        loadCab.setButtonText("Load CAB (WAV/NAM)");
         ampBypass.setButtonText("AMP bypass");
         cabBypass.setButtonText("CAB bypass");
         loadAmp.onClick = [this] { chooseFile(true); };
@@ -63,7 +63,7 @@ public:
             active.store(next);
             audioToggle.setButtonText(next ? "Mute" : "Enable audio");
         };
-        status.setText("v0.2.0 bootstrap | Load a NAM profile and cabinet IR", juce::dontSendNotification);
+        status.setText("v0.2.1 bootstrap | Load a NAM profile and cabinet IR", juce::dontSendNotification);
         status.setColour(juce::Label::textColourId, juce::Colours::lightgrey);
         meters.setColour(juce::Label::textColourId, juce::Colours::lightgreen);
         setSize(780, 420);
@@ -93,6 +93,15 @@ public:
                 { model->Reset(rate,maxBlock); modelReady=true; }
             } catch (...) { modelReady=false; }
         }
+        cabModelReady=false;
+        if(cabModel) {
+            try {
+                auto expected=cabModel->GetExpectedSampleRate();
+                if(expected<=0 || std::abs(expected-rate)<1.0 || cabModel->SupportsArbitrarySampleRate()) {
+                    cabModel->Reset(rate,maxBlock); cabModelReady=true;
+                }
+            } catch (...) { cabModelReady=false; }
+        }
         cab.prepare({rate, static_cast<juce::uint32>(maxBlock), 1});
         previousOutput=0;
     }
@@ -108,7 +117,7 @@ public:
         const float input = inputGain.load(std::memory_order_relaxed);
         const float output = outputGain.load(std::memory_order_relaxed);
         const juce::SpinLock::ScopedTryLockType guard(engineLock);
-        if (!guard.isLocked() || info.numSamples > maxBlock || !play || (model && !modelReady && !ampOff.load()))
+        if (!guard.isLocked() || info.numSamples > maxBlock || !play || (model && !modelReady && !ampOff.load()) || (cabModel && !cabModelReady && !cabOff.load()))
         { info.clearActiveBufferRegion(); return; }
         auto* mono = work.getWritePointer(0);
         const auto* source = buffer.getReadPointer(0, info.startSample);
@@ -121,6 +130,12 @@ public:
             float* in[]={mono};
             float* out[]={processed.data()};
             model->process(in,out,info.numSamples);
+            std::copy_n(processed.data(),info.numSamples,mono);
+        }
+        if(cabModel && cabModelReady && !cabOff.load()) {
+            float* in[]={mono};
+            float* out[]={processed.data()};
+            cabModel->process(in,out,info.numSamples);
             std::copy_n(processed.data(),info.numSamples,mono);
         }
         if(cabLoaded && !cabOff.load()) {
@@ -171,7 +186,7 @@ private:
     {
         active.store(false);
         audioToggle.setButtonText("Enable audio");
-        chooser=std::make_unique<juce::FileChooser>(amp?"Choose NAM model":"Choose cabinet IR",juce::File{},amp?"*.nam":"*.wav");
+        chooser=std::make_unique<juce::FileChooser>(amp?"Choose NAM model":"Choose cabinet IR",juce::File{},amp?"*.nam":"*.wav;*.nam");
         chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
           [safe=juce::Component::SafePointer<GuitarPanel>(this),amp](const juce::FileChooser& fc) {
             if(!safe) return;
@@ -183,7 +198,7 @@ private:
     void loadFile(const juce::File& file,bool amp)
     {
         try {
-            if(amp) {
+            if(amp || file.hasFileExtension("nam")) {
                 auto next=nam::get_dsp(std::filesystem::path(file.getFullPathName().toWideCharPointer()),nam::DspLoadOptions{false});
                 if(!next || next->NumInputChannels()!=1 || next->NumOutputChannels()!=1)
                     throw std::runtime_error("Mono NAM models only");
@@ -193,24 +208,36 @@ private:
                     throw std::runtime_error("Set audio sample rate to match model");
                 next->SetPrewarmOnReset(true);
                 next->Reset(sampleRate,maxBlock);
-                model=std::move(next); modelReady=true;
+                if(amp) { model=std::move(next); modelReady=true; }
+                else { cabModel=std::move(next); cabModelReady=true; cabLoaded=false; }
             } else {
                 juce::AudioFormatManager formats; formats.registerBasicFormats();
                 std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(file));
-                if(!reader || reader->lengthInSamples<=0 || reader->lengthInSamples>reader->sampleRate*10)
-                    throw std::runtime_error("Invalid WAV or IR longer than 10 seconds");
+                if(!reader) throw std::runtime_error("Cannot decode WAV. Extract the archive first.");
+                if(reader->sampleRate<=0 || reader->lengthInSamples<=0 || reader->lengthInSamples>reader->sampleRate*10 || reader->lengthInSamples>2000000)
+                    throw std::runtime_error("Invalid IR length or sample rate");
+                if(reader->numChannels<1 || reader->numChannels>2) throw std::runtime_error("WAV must be mono or stereo");
+                int n=static_cast<int>(reader->lengthInSamples);
+                juce::AudioBuffer<float> data(static_cast<int>(reader->numChannels),n);
+                if(!reader->read(&data,0,n,0,true,true)) throw std::runtime_error("WAV read failed");
+                juce::AudioBuffer<float> monoIR(1,n);
+                monoIR.copyFrom(0,0,data,0,0,n);
+                if(data.getNumChannels()==2) { monoIR.addFrom(0,0,data,1,0,n); monoIR.applyGain(0.5f); }
+                if(monoIR.getMagnitude(0,n)<=0.0f) throw std::runtime_error("IR is silent");
                 const juce::SpinLock::ScopedLockType guard(engineLock);
-                cab.loadImpulseResponse(file,juce::dsp::Convolution::Stereo::no,juce::dsp::Convolution::Trim::no,0,juce::dsp::Convolution::Normalise::yes);
-                cabLoaded=true;
+                cab.loadImpulseResponse(std::move(monoIR),reader->sampleRate,juce::dsp::Convolution::Stereo::no,juce::dsp::Convolution::Trim::no,juce::dsp::Convolution::Normalise::yes);
+                if(sampleRate>0 && maxBlock>0) cab.prepare({sampleRate,static_cast<juce::uint32>(maxBlock),1});
+                cabModel.reset(); cabModelReady=false; cabLoaded=true;
             }
             status.setText((amp?"AMP: ":"CAB: ")+file.getFileName(),juce::dontSendNotification);
-        } catch(const std::exception& e) { status.setText(juce::String("Load error: ")+e.what(),juce::dontSendNotification); }
+        } catch(const std::exception& e) { status.setText(juce::String("Load error: ")+e.what(),juce::dontSendNotification); juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon,"Load error",file.getFileName()+"\n"+juce::String(e.what())); }
     }
     juce::TextButton loadAmp,loadCab;
     juce::ToggleButton ampBypass,cabBypass;
     std::unique_ptr<juce::FileChooser> chooser;
     juce::SpinLock engineLock;
-    std::unique_ptr<nam::DSP> model;
+    std::unique_ptr<nam::DSP> model, cabModel;
+    bool cabModelReady=false;
     juce::dsp::Convolution cab;
     juce::AudioBuffer<float> work;
     std::vector<float> processed;
@@ -236,7 +263,7 @@ class IronvoidApp final : public juce::JUCEApplication
 {
 public:
     const juce::String getApplicationName() override { return "IRONVOID"; }
-    const juce::String getApplicationVersion() override { return "0.2.0"; }
+    const juce::String getApplicationVersion() override { return "0.2.1"; }
     void initialise(const juce::String&) override
     {
         class Window final : public juce::DocumentWindow
