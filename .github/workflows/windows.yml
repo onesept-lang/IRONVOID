@@ -26,6 +26,6 @@ jobs:
       - name: Upload executable
         uses: actions/upload-artifact@v4
         with:
-          name: IRONVOID-v0.1.0-Windows-x64
+          name: IRONVOID-v0.1.1-Windows-x64
           path: dist/IRONVOID.exe
           if-no-files-found: error
