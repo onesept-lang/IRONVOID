@@ -49,7 +49,7 @@ public:
             active.store(next);
             audioToggle.setButtonText(next ? "Mute" : "Enable audio");
         };
-        status.setText("v0.1.0 bootstrap | Audio pass-through only | No NAM yet", juce::dontSendNotification);
+        status.setText("v0.1.1 bootstrap | Audio pass-through only | No NAM yet", juce::dontSendNotification);
         status.setColour(juce::Label::textColourId, juce::Colours::lightgrey);
         meters.setColour(juce::Label::textColourId, juce::Colours::lightgreen);
         setSize(780, 360);
@@ -84,7 +84,7 @@ public:
             inputMax = juce::jmax(inputMax, std::abs(sample));
             // Deliberately only a safe bootstrap pass-through, no amp or IR.
             const float target = play ? juce::jlimit(-0.95f, 0.95f, sample * output) : 0.0f;
-            previousOutput += 0.025f * (target - previousOutput);
+            previousOutput = target;
             outputMax = juce::jmax(outputMax, std::abs(previousOutput));
             for (int ch = 0; ch < channels; ++ch)
                 buffer.setSample(ch, info.startSample + i, previousOutput);
@@ -136,7 +136,7 @@ class IronvoidApp final : public juce::JUCEApplication
 {
 public:
     const juce::String getApplicationName() override { return "IRONVOID"; }
-    const juce::String getApplicationVersion() override { return "0.1.0"; }
+    const juce::String getApplicationVersion() override { return "0.1.1"; }
     void initialise(const juce::String&) override
     {
         class Window final : public juce::DocumentWindow
